@@ -14,6 +14,17 @@ const pages = [
 async function check(browser, [name, url, selector, feature]) {
   const page = await browser.newPage({ serviceWorkers: 'block' });
   let status;
+  const scripts = [];
+  let errors = 0;
+  page.on('pageerror', () => { errors++; });
+  page.on('response', response => {
+    const source = new URL(response.url());
+    if (source.origin === url && response.request().resourceType() === 'script') {
+      const format = source.pathname.endsWith('.jsx') ? 'JSX source' : 'script';
+      const mime = (response.headers()['content-type'] || 'unknown').split(';')[0];
+      scripts.push([format, response.status(), mime]);
+    }
+  });
   try {
     // Render only the site's own static assets. Avoid analytics, APIs and payment widgets.
     await page.route('**/*', route => {
@@ -27,10 +38,17 @@ async function check(browser, [name, url, selector, feature]) {
     });
     const response = await page.goto(url, { waitUntil:'domcontentloaded', timeout:20000 });
     status = response?.status();
-    if (status !== 200 || new URL(page.url()).origin !== url) return [name, status, 'Page unavailable'];
+    const finalHost = new URL(page.url()).hostname;
+    if (status !== 200 || new URL(page.url()).origin !== url) {
+      console.log(name, 'landing host', finalHost, 'status', status);
+      return [name, status, 'Page unavailable'];
+    }
     await page.locator(selector).first().waitFor({ state:'attached', timeout:8000 });
     return [name, status, feature];
   } catch {
+    console.log(name, 'scripts', scripts, 'browser errors', errors,
+      'root elements', await page.locator('#root').count(),
+      'fields', await page.locator('input').count());
     return [name, status || 'No response', status === 200 ? 'Expected content missing' : 'Page unavailable'];
   } finally {
     await page.close();
