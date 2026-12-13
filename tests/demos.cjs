@@ -14,12 +14,15 @@ const pages = [
 async function check(browser, [name, url, selector, feature]) {
   const page = await browser.newPage({ serviceWorkers: 'block' });
   let status;
+  let format;
+  const allowed = new Set([url]);
+  if (name === 'Mosaic Kitchen') allowed.add('https://mosaickitchen-website.vercel.app');
   const scripts = [];
   let errors = 0;
   page.on('pageerror', () => { errors++; });
   page.on('response', response => {
     const source = new URL(response.url());
-    if (source.origin === url && response.request().resourceType() === 'script') {
+    if (allowed.has(source.origin) && response.request().resourceType() === 'script') {
       const format = source.pathname.endsWith('.jsx') ? 'JSX source' : 'script';
       const mime = (response.headers()['content-type'] || 'unknown').split(';')[0];
       scripts.push([format, response.status(), mime]);
@@ -30,7 +33,7 @@ async function check(browser, [name, url, selector, feature]) {
     await page.route('**/*', route => {
       const request = route.request();
       const target = new URL(request.url());
-      const ownPage = target.origin === url && request.method() === 'GET';
+      const ownPage = allowed.has(target.origin) && request.method() === 'GET';
       if (ownPage && ['document', 'stylesheet', 'script', 'font'].includes(request.resourceType())) {
         return route.continue();
       }
@@ -38,15 +41,21 @@ async function check(browser, [name, url, selector, feature]) {
     });
     const response = await page.goto(url, { waitUntil:'domcontentloaded', timeout:20000 });
     status = response?.status();
+    format = (response?.headers()['content-type'] || 'unknown').split(';')[0];
     const finalHost = new URL(page.url()).hostname;
-    if (status !== 200 || new URL(page.url()).origin !== url) {
+    if (status !== 200 || !allowed.has(new URL(page.url()).origin)) {
       console.log(name, 'landing host', finalHost, 'status', status);
       return [name, status, 'Page unavailable'];
+    }
+    if (format === 'application/json') {
+      const isAPI = name === 'Train delay predictor' &&
+        (await response.json())?.message === 'Train Delay Predictor API is running.';
+      return [name, status, isAPI ? 'Only the API landing response is available' : 'Unexpected JSON'];
     }
     await page.locator(selector).first().waitFor({ state:'attached', timeout:8000 });
     return [name, status, feature];
   } catch {
-    console.log(name, 'scripts', scripts, 'browser errors', errors,
+    console.log(name, 'format', format, 'landing host', new URL(page.url()).hostname, 'scripts', scripts, 'browser errors', errors,
       'root elements', await page.locator('#root').count(),
       'fields', await page.locator('input').count());
     return [name, status || 'No response', status === 200 ? 'Expected content missing' : 'Page unavailable'];
